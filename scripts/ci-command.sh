@@ -8,7 +8,7 @@ if "$@" 2>&1 | tee "$log"; then
   exit 0
 else
   status=$?
-  excerpt=$(tail -n 16 "$log" | cut -c 1-240)
+  excerpt=$(tail -n 40 "$log" | cut -c 1-240)
   excerpt=${excerpt//%/%25}
   excerpt=${excerpt//$'\r'/%0D}
   excerpt=${excerpt//$'\n'/%0A}

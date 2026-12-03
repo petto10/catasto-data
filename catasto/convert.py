@@ -197,7 +197,8 @@ def _write_geopackage(paths: Sequence[Path], code: str, path: Path) -> dict:
             dataset = _open_input(input_path)
             if dataset is None or dataset.GetLayerCount() == 0:
                 raise ValueError(f"Nessun livello GML leggibile in {input_path.name}")
-            for source in dataset:
+            for layer_index in range(dataset.GetLayerCount()):
+                source = dataset.GetLayerByIndex(layer_index)
                 layer = LAYERS.get(source.GetName().casefold())
                 if layer is None:
                     raise ValueError(f"Livello GML non riconosciuto: {source.GetName()}")
@@ -279,7 +280,8 @@ def pmtiles_source_layers(path: Path) -> tuple[str, ...]:
     dataset = gdal.OpenEx(str(path), gdal.OF_VECTOR, allowed_drivers=["PMTiles"])
     try:
         names = []
-        for layer in dataset:
+        for layer_index in range(dataset.GetLayerCount()):
+            layer = dataset.GetLayerByIndex(layer_index)
             if layer.GetNextFeature() is None:
                 raise ValueError(f"Livello PMTiles vuoto: {layer.GetName()}")
             names.append(layer.GetName())

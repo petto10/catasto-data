@@ -141,7 +141,8 @@ def _registry_rows(path, region_code):
     fields = set(REGISTRY_FIELDS.values())
     matching = [
         layer
-        for layer in dataset
+        for index in range(dataset.GetLayerCount())
+        for layer in (dataset.GetLayerByIndex(index),)
         if fields <= {
             layer.GetLayerDefn().GetFieldDefn(i).GetName()
             for i in range(layer.GetLayerDefn().GetFieldCount())

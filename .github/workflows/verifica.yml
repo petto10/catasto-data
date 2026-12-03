@@ -1,0 +1,50 @@
+name: Verifica pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Test riproducibili
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+          bash scripts/ci-command.sh /usr/bin/python3 -m unittest discover -s tests -v
+
+  pilot:
+    name: Fonte ufficiale e prova Bizzarone (A898)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          df -h "$RUNNER_TEMP"
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+      - run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/catasto-plan"
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline plan --area CO --municipality A898 --output "$plan"
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline area --area CO --plan "$plan" \
+            --source-dir "$plan/source" --output "$RUNNER_TEMP/catasto-prova"
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.verify --catalog "$plan/comuni-lombardia.sqlite" \
+            "$RUNNER_TEMP/catasto-prova"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: bizzarone-fonte-ufficiale
+          path: ${{ runner.temp }}/catasto-prova/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

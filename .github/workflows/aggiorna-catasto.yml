@@ -1,0 +1,193 @@
+name: Aggiorna catasto
+
+on:
+  schedule:
+    - cron: '17 4 * * 2'
+  workflow_dispatch:
+    inputs:
+      modalita:
+        description: Elabora la regione o prova un solo comune senza pubblicare
+        type: choice
+        options: [prova, pubblica]
+        default: prova
+      regione:
+        description: Regione configurata in catasto/regions.json
+        type: string
+        default: lombardia
+      area:
+        description: Sigla area della prova
+        type: string
+        default: CO
+      comune:
+        description: Codice catastale del comune della prova
+        type: string
+        default: A898
+      forza_download:
+        description: Ignora ETag e scarica di nuovo la fonte ufficiale
+        type: boolean
+        default: false
+      consenti_rimozioni:
+        description: Accetta comuni assenti dopo verifica della fonte
+        type: boolean
+        default: false
+
+concurrency:
+  group: catasto-catalogo-pubblico
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PLAN_ROOT: work/plan
+  SOURCE_ROOT: work/source
+  REPORT_ROOT: work/reports
+  OUTPUT_ROOT: work/output
+
+jobs:
+  plan:
+    name: Verifica fonte e pianifica
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      areas: ${{ steps.plan.outputs.areas }}
+      has_builds: ${{ steps.plan.outputs.has_builds }}
+      key: ${{ steps.plan.outputs.key }}
+      publishing: ${{ steps.plan.outputs.publishing }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          df -h "$RUNNER_TEMP"
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.modalita || 'pubblica' }}
+          REGION: ${{ inputs.regione || 'lombardia' }}
+          AREA: ${{ inputs.area || 'CO' }}
+          MUNICIPALITY: ${{ inputs.comune || 'A898' }}
+          FORCE_DOWNLOAD: ${{ inputs.forza_download }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          args=(--region "$REGION" --output "$PLAN_ROOT" --github-output "$GITHUB_OUTPUT")
+          if [[ "$MODE" == pubblica ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+            args+=(--repo "$GITHUB_REPOSITORY")
+            echo "publishing=true" >> "$GITHUB_OUTPUT"
+          else
+            args+=(--area "$AREA" --municipality "$MUNICIPALITY")
+            echo "publishing=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$FORCE_DOWNLOAD" == true ]]; then
+            args+=(--force-download)
+          fi
+          echo "key=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline plan "${args[@]}"
+          df -h "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: piano-${{ steps.plan.outputs.key }}
+          path: |
+            ${{ env.PLAN_ROOT }}/plan.json
+            ${{ env.PLAN_ROOT }}/comuni-*.sqlite
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.plan.outputs.has_builds == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: sorgenti-${{ steps.plan.outputs.key }}
+          path: ${{ env.PLAN_ROOT }}/source/*.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  build:
+    name: Elabora area ${{ matrix.area }}
+    if: needs.plan.outputs.has_builds == 'true'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        area: ${{ fromJSON(needs.plan.outputs.areas) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: piano-${{ needs.plan.outputs.key }}
+          path: ${{ env.PLAN_ROOT }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: sorgenti-${{ needs.plan.outputs.key }}
+          path: ${{ env.SOURCE_ROOT }}
+      - env:
+          AREA: ${{ matrix.area }}
+          PUBLISHING: ${{ needs.plan.outputs.publishing }}
+          PLAN_KEY: ${{ needs.plan.outputs.key }}
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_REMOVALS: ${{ inputs.consenti_rimozioni }}
+        run: |
+          set -euo pipefail
+          find "$SOURCE_ROOT" -maxdepth 1 -name '*.zip' ! -name "$AREA.zip" -delete
+          df -h "$RUNNER_TEMP"
+          args=(--area "$AREA" --plan "$PLAN_ROOT" --source-dir "$SOURCE_ROOT" --output "$OUTPUT_ROOT")
+          if [[ "$PUBLISHING" == true ]]; then
+            args+=(--repo "$GITHUB_REPOSITORY" --version "$PLAN_KEY-$GITHUB_RUN_ATTEMPT" --target "$GITHUB_SHA")
+          fi
+          if [[ "$ALLOW_REMOVALS" == true ]]; then
+            args+=(--allow-removals)
+          fi
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline area "${args[@]}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: risultato-${{ needs.plan.outputs.key }}-${{ matrix.area }}
+          path: ${{ env.OUTPUT_ROOT }}/*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Pubblica versione regionale
+    needs: [plan, build]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true'
+        && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: piano-${{ needs.plan.outputs.key }}
+          path: ${{ env.PLAN_ROOT }}
+      - if: needs.plan.outputs.has_builds == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: risultato-${{ needs.plan.outputs.key }}-*
+          merge-multiple: true
+          path: ${{ env.REPORT_ROOT }}
+      - run: |
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_KEY: ${{ needs.plan.outputs.key }}
+        run: |
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline publish --repo "$GITHUB_REPOSITORY" \
+            --plan "$PLAN_ROOT" --reports "$REPORT_ROOT" --output "$OUTPUT_ROOT" \
+            --version "$PLAN_KEY-$GITHUB_RUN_ATTEMPT" --target "$GITHUB_SHA"

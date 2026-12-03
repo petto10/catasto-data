@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.work/
+work/
+dist/
+*.zip
+*.gpkg
+*.sqlite
+*.mbtiles
+*.pmtiles

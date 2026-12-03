@@ -56,3 +56,35 @@ uno dei fogli.
 I tempi e le dimensioni sono misure di questa prova. Il dispositivo Android
 e la pubblicazione dell’intera regione non sono stati collaudati durante
 questa prova.
+
+## Confronto sullo stesso comune
+
+Con gli stessi livelli MVT, zoom 12–16 e campi di visualizzazione, il
+contenitore MBTiles è risultato di 348.160 byte e il PMTiles di 292.730 byte.
+Le 42 tile compresse sono identiche tra i due contenitori. La mediana di
+cinque codifiche con GDAL 3.10.3 è stata di 0,649 secondi per MBTiles e
+0,722 per PMTiles. Nello stesso ambiente la ricerca catastale su GeoPackage
+ha avuto una mediana di 0,571 ms e la ricerca GPS di 0,775 ms su 150 query,
+inclusa l’apertura del database. Queste misure riguardano il runner Cloud.
+
+## Verifica della fornitura regionale
+
+Il download completo della Lombardia misura 1.429.844.316 byte, SHA-256
+`6cb60414fe0bfe2e6677d826c0899185f24e0eb48a7f1867fef81cc38aeeed20`.
+Il piano ha riconosciuto tutte le 11 aree. L’audit ha verificato i CRC di
+11 ZIP territoriali, 1.499 ZIP comunali e 2.998 GML. I GML occupano
+13.178.705.842 byte non compressi. Le intestazioni dichiarano 8.768.620 elementi
+nel livello particelle e 34.891 fogli, tutti in EPSG:6706. `MI` contiene
+188 ZIP comunali e mantiene accorpate Milano e Monza e Brianza.
+
+Il maggiore archivio territoriale è `BS.zip` con 241.142.663 byte. Il
+maggiore GML del livello particelle è quello di Milano (`F205`), con
+197.800.370 byte. La scansione ha individuato 45 identificativi con spazi
+o frazioni, per esempio `A846_090600.1176 1/2`. La pipeline conserva e
+indicizza questi valori.
+
+Dopo Bizzarone è stato convertito anche il solo comune di Milano come prova
+di capacità sul GML più grande. La conversione e il packaging hanno richiesto
+circa 90 secondi nel runner Cloud. Per 131.674 elementi nel livello particelle
+e 706 fogli sono stati prodotti un GeoPackage da 93.560.832 byte,
+un PMTiles da 21.747.591 byte e uno ZIP da 61.834.889 byte.

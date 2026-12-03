@@ -70,11 +70,13 @@ def _fixture(directory: Path) -> list[Path]:
         + "</gml:MultiSurface>"
     )
     zoning = _polygon("sheet", _ring(9, 45, 9.05, 45.02))
+    fraction = _polygon("parcel.3", _ring(9.033, 45.014, 9.038, 45.018))
     parcel = directory / "C933_COMO_PLE.gml"
     parcel.write_text(
         COLLECTION.format(members=(
             _feature("CadastralParcel", "C933A0104A0.7", "0007", geometry)
             + _feature("CadastralParcel", "C933_010400.ACQUA001", "ACQUA001", multipart)
+            + _feature("CadastralParcel", "C933A010400.1176 1/2", "1176 1/2", fraction)
         )),
         encoding="utf-8",
     )
@@ -97,7 +99,7 @@ class MunicipalityConversionTest(unittest.TestCase):
         cls.gpkg = cls.output_dir / "catasto.gpkg"
 
     def test_native_coordinate_order_and_original_geometry(self) -> None:
-        self.assertEqual(self.result["layers"], {"fogli": 1, "particelle": 2})
+        self.assertEqual(self.result["layers"], {"fogli": 1, "particelle": 3})
         self.assertEqual(self.result["source_crs"], {"fogli": "EPSG:6706", "particelle": "EPSG:6706"})
         for value, expected in zip(self.result["bbox"], [9, 45, 9.05, 45.02], strict=True):
             self.assertAlmostEqual(value, expected, places=6)
@@ -121,11 +123,13 @@ class MunicipalityConversionTest(unittest.TestCase):
         self.assertEqual(integer[0]["catasto_sviluppo"], "0")
         water = search(self.gpkg, "C933", "_", 104, "acqua001")
         self.assertEqual(water[0]["NATIONALCADASTRALREFERENCE"], "C933_010400.ACQUA001")
-        self.assertEqual(len(search(self.gpkg, "C933", sheet=104)), 2)
+        fraction = search(self.gpkg, "C933", "A", 104, "1176 1/2")
+        self.assertEqual(fraction[0]["NATIONALCADASTRALREFERENCE"], "C933A010400.1176 1/2")
+        self.assertEqual(len(search(self.gpkg, "C933", sheet=104)), 3)
         self.assertEqual(search(self.gpkg, "C933", "B", 104, 7), [])
         with closing(sqlite3.connect(self.gpkg)) as db:
             self.assertIn("particelle_lookup", {row[1] for row in db.execute("PRAGMA index_list(particelle)")})
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM rtree_particelle_geom").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rtree_particelle_geom").fetchone()[0], 3)
 
     def test_locate_holes_multipart_and_shared_boundary(self) -> None:
         self.assertEqual(locate(self.gpkg, 9.007, 45.007), [])

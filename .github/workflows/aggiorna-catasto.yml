@@ -55,14 +55,12 @@ jobs:
       key: ${{ steps.plan.outputs.key }}
       publishing: ${{ steps.plan.outputs.publishing }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
       - run: |
           df -h "$RUNNER_TEMP"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdal-bin python3-gdal
-          ogrinfo --version
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,9 +85,9 @@ jobs:
             args+=(--force-download)
           fi
           echo "key=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          /usr/bin/python3 -m catasto.pipeline plan "${args[@]}"
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline plan "${args[@]}"
           df -h "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: piano-${{ steps.plan.outputs.key }}
           path: |
@@ -98,7 +96,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - if: steps.plan.outputs.has_builds == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: sorgenti-${{ steps.plan.outputs.key }}
           path: ${{ env.PLAN_ROOT }}/source/*.zip
@@ -120,18 +118,16 @@ jobs:
       matrix:
         area: ${{ fromJSON(needs.plan.outputs.areas) }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdal-bin python3-gdal
-          ogrinfo --version
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: piano-${{ needs.plan.outputs.key }}
           path: ${{ env.PLAN_ROOT }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: sorgenti-${{ needs.plan.outputs.key }}
           path: ${{ env.SOURCE_ROOT }}
@@ -152,8 +148,8 @@ jobs:
           if [[ "$ALLOW_REMOVALS" == true ]]; then
             args+=(--allow-removals)
           fi
-          /usr/bin/python3 -m catasto.pipeline area "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline area "${args[@]}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: risultato-${{ needs.plan.outputs.key }}-${{ matrix.area }}
           path: ${{ env.OUTPUT_ROOT }}/*
@@ -173,26 +169,25 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: piano-${{ needs.plan.outputs.key }}
           path: ${{ env.PLAN_ROOT }}
       - if: needs.plan.outputs.has_builds == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: risultato-${{ needs.plan.outputs.key }}-*
           merge-multiple: true
           path: ${{ env.REPORT_ROOT }}
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-gdal
+          bash scripts/ci-command.sh bash scripts/install-ci.sh
       - env:
           GH_TOKEN: ${{ github.token }}
           PLAN_KEY: ${{ needs.plan.outputs.key }}
         run: |
-          /usr/bin/python3 -m catasto.pipeline publish --repo "$GITHUB_REPOSITORY" \
+          bash scripts/ci-command.sh /usr/bin/python3 -m catasto.pipeline publish --repo "$GITHUB_REPOSITORY" \
             --plan "$PLAN_ROOT" --reports "$REPORT_ROOT" --output "$OUTPUT_ROOT" \
             --version "$PLAN_KEY-$GITHUB_RUN_ATTEMPT" --target "$GITHUB_SHA"

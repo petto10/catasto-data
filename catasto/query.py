@@ -41,7 +41,7 @@ def search(
         parameters.append(int(sheet))
     if parcel is not None:
         conditions.append("p.catasto_particella = ?")
-        parameters.append(parcel_key(str(parcel).strip()))
+        parameters.append(parcel_key(str(parcel)))
     with closing(_connect(path)) as db:
         return [
             dict(row)

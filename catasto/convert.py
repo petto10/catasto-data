@@ -39,7 +39,7 @@ RAW_ID_FIELDS = (
 )
 REFERENCE = re.compile(
     r"(?P<code>[A-Z][0-9]{3})(?P<section>[A-Z_])(?P<sheet>[0-9]{4})"
-    r"(?P<annex>[A-Z0-9])(?P<extension>[A-Z0-9])(?:\.(?P<parcel>[^.\s]+))?",
+    r"(?P<annex>[A-Z0-9])(?P<extension>[A-Z0-9])(?:\.(?P<parcel>[^.\r\n]+))?",
     re.ASCII,
 )
 
@@ -72,6 +72,7 @@ def wgs84() -> osr.SpatialReference:
 
 
 def parcel_key(value: str) -> str:
+    value = value.strip()
     if value.isascii() and value.isdecimal():
         return value.lstrip("0") or "0"
     return value.upper()
@@ -81,7 +82,10 @@ def parse_reference(
     reference: str, cadastral_code: str, *, is_parcel: bool
 ) -> tuple[str, str, int, str, str, str | None]:
     match = REFERENCE.fullmatch(reference)
-    if not match or match["code"] != cadastral_code or bool(match["parcel"]) != is_parcel:
+    token = match["parcel"] if match else None
+    if not match or match["code"] != cadastral_code or (token is not None) != is_parcel or (
+        token is not None and not token.strip()
+    ):
         raise ValueError(f"Riferimento catastale inatteso per {cadastral_code}: {reference!r}")
     return (
         match["code"],
@@ -89,7 +93,7 @@ def parse_reference(
         int(match["sheet"]),
         match["annex"],
         match["extension"],
-        parcel_key(match["parcel"]) if is_parcel else None,
+        parcel_key(token) if token is not None else None,
     )
 
 

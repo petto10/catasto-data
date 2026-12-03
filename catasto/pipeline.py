@@ -108,11 +108,9 @@ def plan(args):
     catalog_info = catalog.build_catalog(
         catalog_file, region_code=region.istat_code, boundaries=args.boundaries, registry=args.registry
     )
-    catalog_info["fingerprint"] = digest_json(
-        [catalog_info["sources"], checksum(Path(catalog.__file__))]
-    )
     catalog_info["file"] = catalog_file.name
     catalog_info.update(asset_metadata(catalog_file))
+    catalog_info["fingerprint"] = digest_json([catalog_info["sources"], catalog_info["sha256"]])
     selected = [args.area] if args.area else list(region.areas)
     source_dir = args.output / "source"
     source_dir.mkdir(exist_ok=True)
@@ -259,6 +257,8 @@ def build_area(args):
     args.output.mkdir(parents=True, exist_ok=True)
     prior_area = previous_region(plan_data["previous"], region.code).get("areas", {}).get(args.area, {})
     revision = plan_data["build_revision"]
+    if build_revision() != revision:
+        raise ValueError("Il codice o la versione GDAL differiscono dal piano; ripetere la pianificazione")
     prior_municipalities = prior_area.get("municipalities", {})
     municipalities = {}
     release_map = {}

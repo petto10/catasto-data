@@ -1,0 +1,19 @@
+{
+  "lombardia": {
+    "name": "Lombardia",
+    "url": "https://wfs.cartografia.agenziaentrate.gov.it/inspire/wfs/GetDataset.php?dataset=LOMBARDIA.zip",
+    "areas": {
+      "BG": "Bergamo",
+      "BS": "Brescia",
+      "CO": "Como",
+      "CR": "Cremona",
+      "LC": "Lecco",
+      "LO": "Lodi",
+      "MI": "Milano e Monza e Brianza",
+      "MN": "Mantova",
+      "PV": "Pavia",
+      "SO": "Sondrio",
+      "VA": "Varese"
+    }
+  }
+}

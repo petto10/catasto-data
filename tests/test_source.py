@@ -20,9 +20,9 @@ def zip_bytes(entries, year=2025):
     return buffer.getvalue()
 
 
-def regional_zip(*, year=2025, partial=False, bad_crc=False):
+def regional_zip(*, year=2025, partial=False, bad_crc=False, parcel_gml=b"<parcel/>"):
     como = zip_bytes(
-        [("nested/C933_COMO_ple.gml", b"<parcel/>"), ("nested/C933_COMO_map.gml", b"<zoning/>")],
+        [("nested/C933_COMO_ple.gml", parcel_gml), ("nested/C933_COMO_map.gml", b"<zoning/>")],
         year,
     )
     if bad_crc:
@@ -63,6 +63,25 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(len(fingerprints), 2)
         self.assertEqual(fingerprints[0], fingerprints[1])
 
+    def test_feature_collection_timestamp_does_not_change_content_fingerprint(self):
+        fingerprints = []
+        template = (
+            b"<?xml version='1.0' encoding=\"UTF-8\" ?>\n"
+            b'<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0"\n'
+            b'   timeStamp="%s" numberMatched="1"><wfs:member timeStamp="%s"/></wfs:FeatureCollection>'
+        )
+        for root_year, child_year in ((2025, 2024), (2026, 2024), (2026, 2025)):
+            timestamp = b"%d-09-22T09:50:05"
+            gml = template % (timestamp % root_year, timestamp % child_year)
+            self.archive.write_bytes(regional_zip(parcel_gml=gml))
+            for municipality in self.como_municipalities(["C933"]):
+                self.assertEqual(municipality.gml_files[1].read_bytes(), gml)
+                fingerprints.append((municipality.source_sha256, municipality.content_sha256))
+        original, new_export, changed_feature = fingerprints
+        self.assertNotEqual(original[0], new_export[0])
+        self.assertEqual(original[1], new_export[1])
+        self.assertNotEqual(new_export[1], changed_feature[1])
+
     def test_partial_archive_requires_explicit_opt_in(self):
         self.archive.write_bytes(regional_zip(partial=True))
         with self.assertRaisesRegex(SourceError, "missing.*MI"):
@@ -88,23 +107,36 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceError, "Unsafe ZIP entry"):
             list(iter_area_archives(self.region, self.archive, self.work))
 
-    def test_download_retries_truncation_and_accepts_not_modified(self):
+    def test_official_delivery_fallback_retries_truncation_and_accepts_not_modified(self):
         payload = regional_zip()
 
         class Handler(BaseHTTPRequestHandler):
             attempts = 0
+            canonical_requests = 0
+            etag = '"test-edition"'
+            last_modified = "Wed, 23 Sep 2026 19:39:56 GMT"
 
             def log_message(self, *_):
                 pass
 
             def do_GET(self):
-                if self.headers.get("If-None-Match") == '"test-edition"':
+                if self.path == "/official":
+                    Handler.canonical_requests += 1
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if (
+                    self.headers.get("If-None-Match") == Handler.etag
+                    or self.headers.get("If-Modified-Since") == Handler.last_modified
+                ):
                     self.send_response(304)
+                    self.send_header("ETag", Handler.etag)
                     self.end_headers()
                     return
                 Handler.attempts += 1
                 self.send_response(200)
-                self.send_header("ETag", '"test-edition"')
+                self.send_header("ETag", Handler.etag)
+                self.send_header("Last-Modified", Handler.last_modified)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 if Handler.attempts == 1:
@@ -117,20 +149,38 @@ class SourceTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                region = Region("test", "Test", f"http://127.0.0.1:{server.server_port}/", self.region.areas)
+                base_url = f"http://127.0.0.1:{server.server_port}"
+                region = Region(
+                    "test", "Test", f"{base_url}/official", self.region.areas, f"{base_url}/download.zip"
+                )
                 expected_sha256 = hashlib.sha256(payload).hexdigest()
                 with patch("catasto.source.time.sleep"):
                     downloaded = download_source(region, self.archive, expected_sha256=expected_sha256, timeout=5)
                 self.assertEqual(downloaded.sha256, expected_sha256)
                 self.assertEqual(downloaded.size_bytes, len(payload))
                 self.assertEqual(downloaded.etag, '"test-edition"')
+                self.assertEqual(downloaded.last_modified, Handler.last_modified)
+                self.assertEqual(downloaded.effective_url, region.download_url)
                 self.assertEqual(Handler.attempts, 2)
+                self.assertEqual(Handler.canonical_requests, 1)
                 self.assertEqual(self.archive.read_bytes(), payload)
 
                 unchanged = download_source(region, self.archive, etag=downloaded.etag, timeout=5)
                 self.assertTrue(unchanged.not_modified)
+                self.assertEqual(unchanged.effective_url, region.download_url)
                 self.assertEqual(Handler.attempts, 2)
+                self.assertEqual(Handler.canonical_requests, 2)
                 self.assertEqual(self.archive.read_bytes(), payload)
+
+                Handler.etag = '"changed-etag"'
+                with patch("catasto.source.time.sleep"):
+                    changed = download_source(
+                        region, self.archive, etag=downloaded.etag, last_modified=downloaded.last_modified, timeout=5
+                    )
+                self.assertFalse(changed.not_modified)
+                self.assertEqual(changed.etag, Handler.etag)
+                self.assertEqual(Handler.attempts, 3)
+                self.assertEqual(Handler.canonical_requests, 3)
             finally:
                 server.shutdown()
                 thread.join()

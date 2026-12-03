@@ -1,7 +1,9 @@
 {
   "lombardia": {
     "name": "Lombardia",
+    "istat_code": "03",
     "url": "https://wfs.cartografia.agenziaentrate.gov.it/inspire/wfs/GetDataset.php?dataset=LOMBARDIA.zip",
+    "download_url": "https://wfs-download.cartografia.agenziaentrate.eu/wfsdownload/LOMBARDIA.zip",
     "areas": {
       "BG": "Bergamo",
       "BS": "Brescia",

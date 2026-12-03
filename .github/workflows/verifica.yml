@@ -1,0 +1,52 @@
+name: Verifica pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Test riproducibili
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdal-bin python3-gdal
+          /usr/bin/python3 -m unittest discover -s tests -v
+
+  pilot:
+    name: Fonte ufficiale e prova Bizzarone (A898)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          df -h "$RUNNER_TEMP"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdal-bin python3-gdal
+      - run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/catasto-plan"
+          /usr/bin/python3 -m catasto.pipeline plan --area CO --municipality A898 --output "$plan"
+          /usr/bin/python3 -m catasto.pipeline area --area CO --plan "$plan" \
+            --source-dir "$plan/source" --output "$RUNNER_TEMP/catasto-prova"
+          /usr/bin/python3 -m catasto.verify --catalog "$plan/comuni-lombardia.sqlite" \
+            "$RUNNER_TEMP/catasto-prova"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bizzarone-fonte-ufficiale
+          path: ${{ runner.temp }}/catasto-prova/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

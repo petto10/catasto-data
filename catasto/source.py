@@ -24,6 +24,12 @@ MAX_ARCHIVE_BYTES = 20 * 1024**3
 MAX_MUNICIPALITY_BYTES = 12 * 1024**3
 RETRY_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
 MUNICIPALITY_NAME = re.compile(r"(?P<code>[A-Z][0-9]{3})(?:_(?P<name>.+))?", re.IGNORECASE | re.ASCII)
+WFS_COLLECTION = re.compile(
+    rb"\A(?:\xef\xbb\xbf)?\s*(?:<\?xml\s+[^?]*\?>\s*)?<wfs:FeatureCollection"
+    rb"(?P<attributes>\s+(?:[^<>'\"]|\"[^\"]*\"|'[^']*')*)>"
+)
+XML_ATTRIBUTE = re.compile(rb"""\s+([A-Za-z_:][\w:.-]*)\s*=\s*(["'])(.*?)\2""", re.DOTALL)
+ISO_TIMESTAMP = re.compile(rb"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?")
 
 
 class SourceError(RuntimeError):
@@ -40,6 +46,8 @@ class Region:
     name: str
     url: str
     areas: dict[str, str]
+    download_url: str | None = None
+    istat_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,7 @@ class Download:
     size_bytes: int | None
     etag: str | None
     last_modified: str | None
+    effective_url: str
     not_modified: bool = False
 
 
@@ -68,6 +77,7 @@ class Municipality:
     source_sha256: str
     gml_files: tuple[Path, ...]
     archive_member: str
+    content_sha256: str
 
 
 def load_region(code: str) -> Region:
@@ -123,21 +133,38 @@ def download_source(
     if expected_sha256 and not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256):
         raise ValueError("expected_sha256 must be a SHA-256 hexadecimal digest")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    headers = {
+    base_headers = {
         "Accept-Encoding": "identity",
         "User-Agent": "catasto-data/1.0 (+https://github.com/petto10/catasto-data)",
     }
-    if etag and not expected_sha256:
-        headers["If-None-Match"] = etag
-    elif last_modified and not expected_sha256:
-        headers["If-Modified-Since"] = last_modified
+    headers = dict(base_headers)
+    if not expected_sha256:
+        if etag:
+            headers["If-None-Match"] = etag
+        if last_modified:
+            headers["If-Modified-Since"] = last_modified
+    conditional = headers != base_headers
     request = urllib.request.Request(region.url, headers=headers)
     for attempt in range(1, attempts + 1):
         retry_after = 0
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            try:
+                response = urllib.request.urlopen(request, timeout=timeout)
+            except urllib.error.HTTPError as error:
+                if (
+                    error.code != 403
+                    or not region.download_url
+                    or request.full_url == region.download_url
+                    or error.geturl() == region.download_url
+                ):
+                    raise
+                error.close()
+                LOGGER.info("HTTP 403 on the source entry point; using the official delivery URL")
+                request = urllib.request.Request(region.download_url, headers=headers)
+                response = urllib.request.urlopen(request, timeout=timeout)
+            with response:
                 if response.status != 200:
-                    raise SourceError(f"Expected HTTP 200 from {region.url}, received {response.status}")
+                    raise SourceError(f"Expected HTTP 200 from {response.geturl()}, received {response.status}")
                 encoding = response.headers.get("Content-Encoding", "identity").lower()
                 if encoding != "identity":
                     raise SourceError(f"Unexpected download Content-Encoding: {encoding}")
@@ -168,25 +195,39 @@ def download_source(
                         raise _RetryDownload(f"Download is not a complete ZIP: {error}") from error
                     temporary.replace(destination)
                 return Download(
-                    destination, sha256, size, response.headers.get("ETag"), response.headers.get("Last-Modified")
+                    destination,
+                    sha256,
+                    size,
+                    response.headers.get("ETag"),
+                    response.headers.get("Last-Modified"),
+                    response.geturl(),
                 )
         except urllib.error.HTTPError as error:
             with error:
-                if error.code == 304 and (etag or last_modified) and not expected_sha256:
-                    return Download(
-                        destination,
-                        None,
-                        None,
-                        error.headers.get("ETag", etag),
-                        error.headers.get("Last-Modified", last_modified),
-                        not_modified=True,
-                    )
-                if error.code not in RETRY_HTTP_STATUS:
-                    raise SourceError(f"Official download returned HTTP {error.code} at {region.url}") from error
-                retry_header = error.headers.get("Retry-After", "")
-                if retry_header.isascii() and retry_header.isdecimal():
-                    retry_after = min(int(retry_header), 120)
-                failure = error
+                if error.code == 304 and conditional:
+                    response_etag = error.headers.get("ETag")
+                    if not etag or not response_etag or response_etag == etag:
+                        return Download(
+                            destination,
+                            None,
+                            None,
+                            response_etag or etag,
+                            error.headers.get("Last-Modified", last_modified),
+                            error.geturl(),
+                            not_modified=True,
+                        )
+                    # The delivery server may honor the date despite a different ETag.
+                    headers = base_headers
+                    conditional = False
+                    request = urllib.request.Request(request.full_url, headers=headers)
+                    failure = _RetryDownload("HTTP 304 conflicts with the published ETag")
+                elif error.code not in RETRY_HTTP_STATUS:
+                    raise SourceError(f"Official download returned HTTP {error.code} at {error.geturl()}") from error
+                else:
+                    retry_header = error.headers.get("Retry-After", "")
+                    if retry_header.isascii() and retry_header.isdecimal():
+                        retry_after = min(int(retry_header), 120)
+                    failure = error
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, _RetryDownload) as error:
             failure = error
         if attempt == attempts:
@@ -325,12 +366,36 @@ def iter_area_municipalities(
                 directory = Path(temporary)
                 path = directory / f"{code}.zip"
                 _copy_member(area, member, path)
-                checksum, gml_files = _read_municipality(path, directory / "gml")
+                checksum, content_checksum, gml_files = _read_municipality(path, directory / "gml")
                 path.unlink()
-                yield Municipality(area_code, code, name, checksum, gml_files, member.filename)
+                yield Municipality(area_code, code, name, checksum, gml_files, member.filename, content_checksum)
 
 
-def _read_municipality(path: Path, work: Path) -> tuple[str, tuple[Path, ...]]:
+def _gml_content_sha256(path: Path, raw_checksum: str) -> str:
+    # WFS regenerates this document-level timestamp when exporting identical
+    # features. The original XML, checksums and every feature value survive.
+    with path.open("rb") as file:
+        prefix = file.read(16 * 1024)
+        collection = WFS_COLLECTION.match(prefix)
+        if collection is None:
+            return raw_checksum
+        attributes = {
+            entry[1]: entry for entry in XML_ATTRIBUTE.finditer(prefix, *collection.span("attributes"))
+        }
+        namespace = attributes.get(b"xmlns:wfs")
+        timestamp = attributes.get(b"timeStamp")
+        if namespace is None or namespace[3] != b"http://www.opengis.net/wfs/2.0":
+            return raw_checksum
+        if timestamp is None or not ISO_TIMESTAMP.fullmatch(timestamp[3]):
+            return raw_checksum
+        start, end = timestamp.span(3)
+        checksum = hashlib.sha256(prefix[:start] + prefix[end:])
+        while chunk := file.read(CHUNK_SIZE):
+            checksum.update(chunk)
+        return checksum.hexdigest()
+
+
+def _read_municipality(path: Path, work: Path) -> tuple[str, str, tuple[Path, ...]]:
     with zipfile.ZipFile(path) as archive:
         members = _members(archive)
         if sum(member.file_size for member in members) > MAX_MUNICIPALITY_BYTES:
@@ -341,6 +406,7 @@ def _read_municipality(path: Path, work: Path) -> tuple[str, tuple[Path, ...]]:
         size = sum(member.file_size for member in gml_members)
         ensure_free_space(work.parent, size)
         checksum = hashlib.sha256(b"catasto-gml-v1\0")
+        content_checksum = hashlib.sha256(b"catasto-content-v1\0")
         paths = []
         gml_names = {member.filename for member in gml_members}
         for member in members:
@@ -350,6 +416,8 @@ def _read_municipality(path: Path, work: Path) -> tuple[str, tuple[Path, ...]]:
             destination = work.joinpath(*PurePosixPath(member.filename).parts)
             destination.parent.mkdir(parents=True, exist_ok=True)
             sha256, _ = _copy_member(archive, member, destination)
-            checksum.update(member.filename.encode("utf-8") + b"\0" + bytes.fromhex(sha256))
+            label = member.filename.encode("utf-8") + b"\0"
+            checksum.update(label + bytes.fromhex(sha256))
+            content_checksum.update(label + bytes.fromhex(_gml_content_sha256(destination, sha256)))
             paths.append(destination)
-        return checksum.hexdigest(), tuple(paths)
+        return checksum.hexdigest(), content_checksum.hexdigest(), tuple(paths)
